@@ -1,99 +1,53 @@
 # zexek
 
-Use zexek when you want recurrence trace on calendar files to fail loudly in CI instead of quietly in production.
+Regular expression safety checker: zexek reads the patterns in your code and warns about those that can take exponential time on hostile input.
 
-Recurrence trace checks for calendar files (typescript, single file, no dependencies)
+## The failure it prevents
 
+A pattern such as `^(a+)+$` answers instantly for `aaaa`. Give it forty letters followed by `!` and a backtracking engine tries every way of splitting those letters between the two loops before giving up. One request like that pins a CPU core for hours, and the request can be sent by anyone who can fill in a form.
 
-## Links
-
-- [Releases](https://github.com/tahuq/zexek/releases) and [wiki](https://github.com/tahuq/zexek/wiki)
-
-## The problem
-
-What goes wrong in practice: all-day events use DATE values, not midnight date-times; and separately, exceptions to a recurrence are stored as separate RECURRENCE-ID events.
-
-## Quick start
+## Using it
 
 ```sh
-npx zexek sample.ical
+zexek src/**/*.js
 ```
 
-From code:
-
-```ts
-import { run } from "./index";
-
-process.exitCode = run(["--apply", "sample.ical"]);
+```
+src/validate.js:18  EXPONENTIAL  ^(\w+\s?)*$
+    attack string: "a" * 30 + "!"
+src/routes.js:44    POLYNOMIAL   \s*,\s*$
+    attack string: " " * 20000 + "x"
 ```
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+Every report comes with an input that triggers the slowdown, so you can confirm it in a console before changing anything.
 
-## Checks
+## How it decides
 
-- UID collisions make clients merge unrelated events.
-- Lines longer than 75 octets must be folded.
-- Recurrence rules with time zones expand differently across DST changes.
+The pattern is turned into an automaton. zexek looks for two different paths that consume the same text and return to the same state, which is the structural cause of runaway backtracking. Nested quantifiers are the familiar example, but overlapping alternatives such as `(\d|\d\d)+` cause it too. Because the analysis is structural, a clever anchor can occasionally make a flagged pattern harmless; the attack string lets you check.
 
-## Setup
+## Install
 
-```sh
-npm install github:tahuq/zexek
-```
+`cabal install` from the source tree with GHC 9.4. Sources in JavaScript, Python, Java and Ruby are recognised by their extension, and patterns built at run time by joining strings are skipped with a note.
 
-Zero dependencies; requires Node 20 or newer.
+## Flags
 
-## Command-line options
+- `--engine pcre` or `re2` selects the semantics to assume. Under `re2` nothing is exponential, so only memory heavy constructions are listed.
+- `--max-length 200` treats inputs as capped at that size and hides findings that stay under a millisecond.
+- `--pattern '...'` checks one expression from the command line.
+- `--allow zexek.allow` accepts reviewed findings, one hash per line.
 
-| Option | Effect |
-|---|---|
-| `--from-stdin` | take input on standard input |
-| `--first N` | check only the first N events |
-| `--apply` | write fixes to a new file |
-| `--no-output` | only the exit status matters |
+## Rewriting a bad pattern
 
-## Not supported
+Make each character belong to exactly one part of the expression. `^(\w+\s?)*$` becomes `^\w+(\s\w+)*\s?$`, where a space is now required between words and no split is ambiguous. Atomic groups and possessive quantifiers also help where the engine has them. Capping input length before matching is a sound second defence and takes one line.
 
-No automatic repair of broken events; they are listed instead.
+## Return codes
 
-## Reporting issues
+0 if nothing is found, 1 for polynomial findings, 2 for exponential ones. Pipelines normally fail on 2 and print 1 as a warning.
 
-Open an issue with the smallest event that shows the problem.
+## Blind spots
 
-## Reference
+Backreferences and lookarounds take a pattern beyond what the automaton can model. Those are reported as `UNKNOWN` instead of safe. The tool also judges each expression alone, so a modest pattern applied in a loop over a large document can still be slow for reasons it will never see.
 
-All-day events use DATE values, not midnight date-times. Exceptions to a recurrence are stored as separate RECURRENCE-ID events. UID collisions make clients merge unrelated events. Lines longer than 75 octets must be folded. Recurrence rules with time zones expand differently across DST changes. VTIMEZONE blocks can disagree with the current IANA rules.
+## Where hostile input arrives
 
-## Example run
-
-```
-[WARN] zexek event=1 all-day events use DATE values, not midnight date-times
-[WARN] zexek event=2 exceptions to a recurrence are stored as separate RECURRENCE
-[WARN] zexek event=3 UID collisions make clients merge unrelated events
-[WARN] zexek event=4 lines longer than 75 octets must be folded
-[FIXABLE] zexek event=5 recurrence rules with time zones expand differently across D
-```
-
-## How it is tested
-
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
-
-## Principles
-
-Results on stdout, errors on stderr. Fails closed; options open it up. Unclear input is flagged rather than interpreted.
-
-## Releases
-
-- 0.1.0 published as a GitHub release.
-
-## Scope
-
-zexek only handles recurrence trace for calendar files. Anything outside that, such as converting formats or fixing unrelated problems, is left to other tools so the output stays small and predictable.
-
-## Status
-
-The project is young but used daily. Each release is listed on the releases page with notes, and the changelog file mirrors those notes.
-
-## Support
-
-Open an issue with the smallest event that shows the problem, the exact command you ran and the output you expected. Reports with a failing input are fixed first.
+Start with patterns that touch request headers, query strings, file names and message bodies. A slow expression applied to your own configuration file is a curiosity; the same one applied to a `User-Agent` header is an outage waiting for a volunteer. `--sources web.zexek` lets you name the variables that carry outside data, and findings on those are moved to the top of the report.
